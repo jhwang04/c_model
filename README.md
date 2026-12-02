@@ -54,6 +54,8 @@ In summary, the usage instructions will be as follows:
 
 # Architecture
 
+## Receive pipeline
+
 We will use a three-layer design. The three layers will:
 1. Convert the high/lows to 1s and 0s. We need clock recovery, NRZ/NRZI/Manchester encoding, etc.
 2. Convert the 1s and 0s into data. This handles bit stuffing, 4/5 encoding, etc.
@@ -83,6 +85,24 @@ many bits to shift per pattern. Upon a second stage tick (`(IN_COUNT
 3. If `ENTRY[5]` is high, then clear `IN_COUNT`.
 
 The third layer will be a simple CPU.
+
+## Transmit pipeline
+Transmit runs on "TX ticks" at two ticks per bit. `TX_DIVIDER` skips that many clocks
+between ticks, with the same rule as `RX_DIVIDER`. The bit `index[7]` toggles on
+every tick.
+
+`LUT_TX` has 256 entries of 2 bits. Every TX tick, `out_pin` gets written to `ENTRY[0]`. If
+`ENTRY[1]` is set, we also consume a bit from the TX buffer. A global `TX_HALF_PERIOD` bit can
+be set during programming. When `TX_HALF_PERIOD` is 1, the history will shift EVERY `TX_TICK`.
+Otherwise, it will tick EVERY OTHER `TX_TICK`.
+- `index[7]` is the phase.
+- `index[6:1]` is the last six transmitted bit levels.
+- `index[0]` is the bit at the front of `TX_SERIAL`.
+- `LUT_TX[index][0]` is the level written to `out_pin`.
+- `LUT_TX[index][1]` says whether to consume the lane bit.
+
+For each of `uio[3:0]`, `TX_PIN_SRC` selects clock (0), or data (1). Clock follows `index[7]` and
+Data follows `out_pin`. The CPU can still disable outputs on each pin if desired.
 
 ### Memory
 - TX Data Buffer:
@@ -114,6 +134,9 @@ The third layer will be a simple CPU.
 - `TIME_RST`: Timer reset value.
 - `RX_DIVIDER`: We will globally use a 60MHz clock. However, we may want Layer 1 to sample far less
   frequently for slow protocols. We will SKIP `RX_DIVIDER` clocks between samples.
+- `TX_DIVIDER`: Same skip rule as `RX_DIVIDER`. Transmit ticks at twice the bit rate.
+- `TX_LONG_CTRL`: Four-bit register indicating "slow" control over each pin. When `TX_PIN_SRC[i]`
+  has the specified value, `uio[i]` will follow `TX_LONG_CTRL[i]`.
 - `ACTIVATION_MASK`: Mask for Layer 2. Six bits wide.
 - `GPR`: General purpose registers. I am assuming we will have 3 for now.
   - 12 bits wide.
@@ -128,6 +151,13 @@ The third layer will be a simple CPU.
     since LUT1 is unused.
 - `LUT2`: Layer 2 LUT. 64 entries, each 6 bits.
   - See above section for bit definitions.
+- `LUT_TX`: Transmit LUT. 256 entries, each 2 bits.
+  - See above section for bit definitions.
+- `TX_PIN_SRC`: Source for each of `uio[3:0]`. Two bits per pin.
+  - If `TX_PIN_SRC[i] = 00`, then `uio[i]` is disabled and does not drive any values.
+  - If `TX_PIN_SRC[i] = 01`, then `uio[i]` follows `TX_LONG_CTRL[i]`.
+  - If `TX_PIN_SRC[i] = 10`, then `uio[i]` follows `entry[7]` of the TX LUT.
+  - If `TX_PIN_SRC[i] = 11`, then `uio[i]` follows `out_pin`.
 - `OPEN_DRAIN`: 4 bits wide. When `uio[3:0]` are configured to output mode, this denotes whether a
   `1` will drive them to `1` or `z`. This register has no effect on pins that are configured to
   INPUT mode.
