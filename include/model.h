@@ -183,11 +183,14 @@ struct Model {
     /// Input buffer.
     InputBuffer<INPUT_BUFFER_DEPTH, INPUT_BUFFER_WIDTH> m_rx_serial;
 
-    /// Output buffer.
+    /// Output buffer. The next bit to transmit is at the back of each lane.
     InputBuffer<INPUT_BUFFER_DEPTH, INPUT_BUFFER_WIDTH> m_tx_serial;
 
     /// Layer 1 register.
     BitArray<LAYER_ONE_DEPTH> m_layer_one;
+
+    /// Layer 1 MSB (most recent bit of L2).
+    U8 m_recent_bit_from_l1;
 
     /// Layer 2 register.
     BitArray<LAYER_TWO_DEPTH> m_layer_two;
@@ -199,7 +202,7 @@ struct Model {
     U16 m_regs[RegAddr::NUM_REGS];
 
     /// LUT for layer 1.
-    L1Entry m_lut1[1 <<  LAYER_ONE_DEPTH];
+    L1Entry m_lut1[1 << (LAYER_ONE_DEPTH + 1)];
 
     /// LUT for layer 2.
     L2Entry m_lut2[1 << LAYER_TWO_DEPTH];
@@ -292,6 +295,7 @@ struct Model {
         m_rx_serial.reset();
         m_tx_serial.reset();
         m_layer_one.ClearAll();
+        m_recent_bit_from_l1 = 0;
         m_layer_two.ClearAll();
         ZERO_ARRAY(m_imem);
         ZERO_ARRAY(m_regs);
@@ -324,7 +328,6 @@ struct Model {
         const U8 imm4 = inst & 0x0F;
         const U8 imm2 = inst & 0x03;
         const U8 r1 = inst & 0x07;
-        const bool msb_first = inst & 0x20;
 
         switch (opcode) {
             case Opcodes::INST_NOP_STATUS:
@@ -416,18 +419,18 @@ struct Model {
             switch (opcode_second) {
                 case OpsInOut::INOUT_IN:
                 new_state.m_acc = 0;
+                // RX shifts toward the back: reverse the lane for LSB-first data.
                 for (U64 i = 0; i < INPUT_BUFFER_DEPTH; ++i) {
-                    const U64 bit = msb_first ? i : INPUT_BUFFER_DEPTH - 1 - i;
-                    if (m_rx_serial.read_lane(imm2).IsBitSet(bit)) {
-                        new_state.m_acc |= 1U << i;
-                    }
+                    new_state.m_acc |= U16(m_rx_serial.read_lane(imm2).IsBitSet(
+                        (inst & 0x20) ? i : INPUT_BUFFER_DEPTH - 1 - i)) << i;
                 }
                 break;
 
                 case OpsInOut::INOUT_OUT:
+                // Load a full lane with the first transmitted bit at the back.
                 for (U64 i = 0; i < INPUT_BUFFER_DEPTH; ++i) {
-                    const U64 bit = msb_first ? INPUT_BUFFER_DEPTH - 1 - i : i;
-                    new_state.m_tx_serial.shift_into_lane(imm2, m_acc & (1U << bit));
+                    new_state.m_tx_serial.shift_into_lane(imm2,
+                        m_acc & (1U << ((inst & 0x20) ? INPUT_BUFFER_DEPTH - 1 - i : i)));
                 }
                 break;
 
@@ -538,11 +541,12 @@ struct Model {
         if (!m_l1_valid) {
             return false;
         }
-        const U16 l1_reg = U16(*m_layer_one.GetStorage()) & 0x7F;
+        const U16 l1_reg = (m_recent_bit_from_l1 ? (1 << LAYER_ONE_DEPTH) : 0) | U16(*m_layer_one.GetStorage()) & 0x7F;
         const L1Entry& entry = m_lut1[l1_reg];
         if (entry.IsShiftSet()) {
             new_state.m_layer_two.ShiftUp(entry.ShiftVal());
             new_state.m_in_count.ShiftUp(0x1);
+            new_state.m_recent_bit_from_l1 = entry.ShiftVal();
             return true;
         }
         return false;

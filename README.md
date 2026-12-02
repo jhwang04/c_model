@@ -59,9 +59,10 @@ We will use a three-layer design. The three layers will:
 2. Convert the 1s and 0s into data. This handles bit stuffing, 4/5 encoding, etc.
 3. Orchestrate the data flow at a high level.
 
-The first layer will be 7 bits deep (ideally 8) and will consist of a 128-entry lookup table. This
-Each possible combination of 1s and 0s here will have two bits of data, indicating whether to shift
-in a 1, shift in a 0, or not to shift at all. This will only read on `uio[0]`.
+The first layer will be 7 bits deep, and together with the last valid shifted bit, will form a
+256-entry lookup table. Each possible combination of 1s and 0s here will have two bits of data,
+indicating whether to shift in a 1, shift in a 0, or not to shift at all. This will only read on
+`uio[0]`. The 7 LSBs will be the previous 7, and the MSB will be the previous bit sent to layer 2.
 
 If the device is in `USE_CLOCK` mode (no clock recovery), one of these bits will indicate whether to
 shift `uio[3:1]` (all three other pins) on a rising clock edge. This will accomodate clock-based
@@ -118,9 +119,13 @@ The third layer will be a simple CPU.
   - 12 bits wide.
 
 ### User-Interactable Registers (programmable on startup)
-- `LUT1`: Layer 1 LUT. 128 entries, each 2 bits.
-  - `LUT1[index][1]` denotes whether to shift a bit or not when we see this pattern. When in clock mode, we will shift the other 3 bits.
+- `LUT1`: Layer 1 LUT. 256 entries, each 2 bits.
+  - `LUT1[index][1]` denotes whether to shift a bit or not when we see this pattern. When in clock
+    mode, we will shift the other 3 bits.
   - `LUT1[index][0]` indicates whether to shift a `0` or a `1`.
+  - `index[6:0]` stores the most recent 7 bits received on this line.
+  - `index[7]` stores the last bit shifted to layer 2. When in clock mode, this bit is unspecified
+    since LUT1 is unused.
 - `LUT2`: Layer 2 LUT. 64 entries, each 6 bits.
   - See above section for bit definitions.
 - `OPEN_DRAIN`: 4 bits wide. When `uio[3:0]` are configured to output mode, this denotes whether a
